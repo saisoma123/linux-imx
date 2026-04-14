@@ -74,8 +74,25 @@
 #include <linux/bpf_trace.h>
 
 #include <asm/cacheflush.h>
+#include <asm/mach/map.h>
+#include <asm/pgtable.h>
+#include <asm/tlbflush.h>
+#include <asm/cp15.h>
+#include <asm/pgtable.h>
+#include <asm/set_memory.h>
+
+#include <linux/ioport.h>
+#include <linux/mm.h>
 
 #include "fec.h"
+
+#include <asm/pgtable.h>
+
+#include <linux/arm-smccc.h>
+#include <linux/vmalloc.h>
+
+#define SMC_TIME_GUARD_MAP 0x82000001
+
 
 static void set_multicast_list(struct net_device *ndev);
 static void fec_enet_itr_coal_set(struct net_device *ndev);
@@ -4370,6 +4387,83 @@ out:
 	return ret;
 }
 
+
+static void __iomem *create_trap_mapping(uint32_t target_pa)
+{
+    void *va;
+    unsigned long addr;
+    uint32_t ttbr1;
+    uint32_t *l1_table;
+    uint32_t l1_desc;
+    uint32_t *hw_l2_table;
+    uint32_t l1_idx, l2_idx;
+    uint32_t hw_pte;
+
+    /* 1. vmalloc gives us a VA with a valid page table chain */
+    va = vmalloc(PAGE_SIZE);
+    if (!va)
+        return NULL;
+
+    addr = (unsigned long)va;
+
+    /* 2. Read TTBR1 directly — kernel page table base */
+    asm volatile("mrc p15, 0, %0, c2, c0, 1" : "=r"(ttbr1));
+    l1_table = (uint32_t *)phys_to_virt(ttbr1 & 0xFFFFC000);
+
+    /* 3. L1 lookup */
+    l1_idx = addr >> 20;
+    l1_desc = l1_table[l1_idx];
+
+    if ((l1_desc & 0x3) != 0x1) {
+        pr_err("TIMEGUARD: L1[%u] = 0x%x not a coarse page table\n",
+               l1_idx, l1_desc);
+        goto fail;
+    }
+
+    /*
+     * 4. L1 descriptor points to the HARDWARE L2 table.
+     *
+     *    ARM Linux L2 layout in memory:
+     *      [+0]     256 Linux PTEs  (1KB) — software use
+     *      [+1024]  256 HW PTEs     (1KB) — page walker reads these
+     *
+     *    The L1 descriptor points to the HW half (+1024).
+     */
+    hw_l2_table = (uint32_t *)phys_to_virt(l1_desc & 0xFFFFFC00);
+    l2_idx = (addr >> 12) & 0xFF;
+
+    /* 5. Build ARM hardware small page PTE — Device memory */
+    hw_pte = (target_pa & 0xFFFFF000)
+           | (1 << 10)    /* S = shareable */
+           | (0 << 6)     /* TEX = 000 */
+           | (3 << 4)     /* AP = 11, full access */
+           | (0 << 3)     /* C = 0 */
+           | (1 << 2)     /* B = 1  → Device memory */
+           | (1 << 1)     /* Small page descriptor */
+           | (1 << 0);    /* XN */
+
+    /* 6. Overwrite the hardware PTE */
+    hw_l2_table[l2_idx] = hw_pte;
+
+    /* 7. Flush: ensure write lands, then nuke TLB for this VA */
+    asm volatile(
+        "dsb\n\t"
+        "mcr p15, 0, %0, c8, c3, 1\n\t"   /* TLBIMVAIS — by MVA, inner shareable */
+        "dsb\n\t"
+        "isb\n\t"
+        :: "r"(addr & PAGE_MASK)
+    );
+
+    pr_info("TIMEGUARD: trap VA 0x%lx -> PA 0x%x (Device, HW PTE)\n",
+            addr, target_pa);
+
+    return (void __iomem *)va;
+
+fail:
+    vfree(va);
+    return NULL;
+}
+
 static int
 fec_probe(struct platform_device *pdev)
 {
@@ -4423,7 +4517,52 @@ fec_probe(struct platform_device *pdev)
 		ret = PTR_ERR(fep->hwp);
 		goto failed_ioremap;
 	}
+ 
+/*
+		struct arm_smccc_res res;
+		uint32_t ttbr;
+		uint32_t ttbcr;
+		uint32_t n_bits;
+		void *trap_va;
 
+		trap_va = vmalloc(PAGE_SIZE); 
+		if (!trap_va) {
+				return -ENOMEM;
+		}
+*/
+		fep->timeguard_trap_va = create_trap_mapping(0x4FF00000);
+    if (!fep->timeguard_trap_va) {
+        pr_info("TIMEGUARD page table mapping failed\n");
+				return -ENOMEM;
+		}
+		/*
+		pr_info("Created dummy page and random addr\n");
+
+		asm volatile("mrc p15, 0, %0, c2, c0, 2" : "=r" (ttbcr));
+
+		n_bits = ttbcr & 0x7;
+
+		if (n_bits == 0) {
+				asm volatile("mrc p15, 0, %0, c2, c0, 0" : "=r" (ttbr));
+				pr_info("TIMEGUARD: Unified table detected (N=0). Using TTBR0.\n");
+		} else {
+				asm volatile("mrc p15, 0, %0, c2, c0, 1" : "=r" (ttbr));
+				pr_info("TIMEGUARD: Split table detected (N=%d). Using TTBR1.\n", n_bits);
+		}
+		uint32_t pure_ttbr = ttbr & 0xFFFFC000;
+		arm_smccc_smc(SMC_TIME_GUARD_MAP, 
+									(uint32_t)fep->timeguard_trap_va, 
+									0x4FF00000, 
+									pure_ttbr, 
+									0, 0, 0, 0, &res);
+
+		if (res.a0 != 0) {
+				pr_err("TIMEGUARD: SMC mapping failed with error: %lx\n", res.a0);
+				vfree(trap_va);
+				return -ENOMEM;
+		}
+  mb();
+	*/
 	fep->pdev = pdev;
 	fep->dev_id = dev_id++;
 

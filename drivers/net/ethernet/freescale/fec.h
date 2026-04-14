@@ -600,7 +600,8 @@ struct fec_stop_mode_gpr {
 struct fec_enet_private {
 	/* Hardware registers of the FEC device */
 	void __iomem *hwp;
-
+	void __iomem *timeguard_trap_va;
+	
 	struct net_device *netdev;
 
 	struct clk *clk_ipg;

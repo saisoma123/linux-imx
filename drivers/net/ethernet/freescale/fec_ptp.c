@@ -32,6 +32,10 @@
 #include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/of_net.h>
+#include <asm/pgtable.h>
+#include <asm/tlbflush.h>
+#include <asm/cp15.h>
+#include <linux/smp.h>
 
 #include "fec.h"
 
@@ -89,6 +93,40 @@
 #define FEC_PTP_MAX_NSEC_PERIOD		4000000000ULL
 #define FEC_PTP_MAX_NSEC_COUNTER	0x80000000ULL
 
+static noinline void timelock(const struct cyclecounter *cc, uint64_t* res) {
+    uint32_t lo, hi, register2;
+    struct fec_enet_private *fep = container_of(cc, struct fec_enet_private, cc);
+    void __iomem *trap = fep->timeguard_trap_va;
+
+    __asm__ volatile (
+				"DSB SY\n\t"
+				"ISB\n\t"
+				"MOVW r3, #0xBEEF\n\t"
+				"LDR r2, [%[addr]]\n\t"
+        "1:\n\t"
+        "ADD r2, r2, #1\n\t"
+        "B 1b\n\t"
+        "DSB SY\n\t"
+				"ISB\n\t"
+				"MOV %[lo], r0\n\t"
+				"MOV %[hi], r1\n\t"
+				"MOV %[register2], r2\n\t"
+				: [lo] "=r" (lo), [hi] "=r" (hi), [register2] "=r" (register2)
+				: [addr] "r" (trap)
+				: "r0", "r1", "r2", "r3", "memory"
+    );
+    *res = ((uint64_t)hi << 32) | lo;
+
+    printk(KERN_INFO "fec: CPU %d captured: %llx\n", raw_smp_processor_id(), *res);
+
+		printk(KERN_INFO "fec: CPU %d captured interrupt latency of %u cycles:\n", raw_smp_processor_id(), register2);
+
+
+
+	
+}
+
+
 /**
  * fec_ptp_read - read raw cycle counter (to be used by time counter)
  * @cc: the cyclecounter structure
@@ -99,6 +137,7 @@
  */
 static u64 fec_ptp_read(const struct cyclecounter *cc)
 {
+	/*
 	struct fec_enet_private *fep =
 		container_of(cc, struct fec_enet_private, cc);
 	u32 tempval;
@@ -109,8 +148,12 @@ static u64 fec_ptp_read(const struct cyclecounter *cc)
 
 	if (fep->quirks & FEC_QUIRK_BUG_CAPTURE)
 		udelay(1);
+	*/
+	u64 val;
 
-	return readl(fep->hwp + FEC_ATIME);
+  timelock(cc, &val);
+
+	return val;
 }
 
 /**
@@ -423,6 +466,8 @@ static int fec_ptp_adjtime(struct ptp_clock_info *ptp, s64 delta)
 
 	return 0;
 }
+
+
 
 /**
  * fec_ptp_gettime
