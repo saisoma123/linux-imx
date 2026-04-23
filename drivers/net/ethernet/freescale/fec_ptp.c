@@ -117,9 +117,9 @@ static noinline void timelock(const struct cyclecounter *cc, uint64_t* res) {
     );
     *res = ((uint64_t)hi << 32) | lo;
 
-    printk(KERN_INFO "fec: CPU %d captured: %llx\n", raw_smp_processor_id(), *res);
+    // printk(KERN_INFO "fec: CPU %d captured: %llx\n", raw_smp_processor_id(), *res);
 
-		printk(KERN_INFO "fec: CPU %d captured interrupt latency of %u cycles:\n", raw_smp_processor_id(), register2);
+		// printk(KERN_INFO "fec: CPU %d captured interrupt latency of %u cycles:\n", raw_smp_processor_id(), register2);
 
 
 
