@@ -28,6 +28,7 @@ Build instructions for modified TimeGuard FEC:
 
 If a fec.ko file is not produced in the output, you will have to rebuild the kernel image, and re-run the Freescale instructions:
 Note that for the .config file, you will have to copy over the imx6q.config file from the IMX6Q and paste that into the .config file
+
 `make ARCH=arm olddefconfig`
 
 `./scripts/config --module CONFIG_FEC`
